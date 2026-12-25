@@ -38,11 +38,11 @@
 #   --skip-keys       same as --skip keys
 #   --list-steps      print the steps and exit
 #   --yes, -y         do not ask questions (pin confirmation, SSH hardening)
+#   --check           change nothing: PASS/FAIL per step's result, exit 1 on a FAIL
 #   --                everything after this goes to the payload's entry script
 #
 set -Eeuo pipefail
-# Same patterns and tool output on every machine, whatever its locale.
-export LC_ALL=C
+export LC_ALL=C   # same patterns and tool output on every machine, whatever its locale
 
 # ==============================================================================
 # SETTINGS — edit these for your site. Nothing here is secret (this file is
@@ -106,7 +106,7 @@ fetch() {  # fetch <path> <out>
 }
 
 # --- options ----------------------------------------------------------------------
-KEY_USER=""; CLIENT_NAME=""; NEW_HOSTNAME=""; ONLY=""; SKIP=""; AUTO_YES=false; LIST=false; PAYLOAD_ARGS=()
+KEY_USER=""; CLIENT_NAME=""; NEW_HOSTNAME=""; ONLY=""; SKIP=""; AUTO_YES=false; LIST=false; CHECK=false; PAYLOAD_ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --user)       KEY_USER="${2:?--user needs a name}"; shift 2 ;;
@@ -118,6 +118,7 @@ while [[ $# -gt 0 ]]; do
     --skip-keys)  SKIP="${SKIP} keys"; shift ;;
     --list-steps) LIST=true; shift ;;
     --yes|-y)     AUTO_YES=true; shift ;;
+    --check)      CHECK=true; shift ;;
     --)           shift; PAYLOAD_ARGS=("$@"); break ;;
     *)            die "Unknown option: $1" ;;
   esac
@@ -539,6 +540,151 @@ step_payload() {
     if (( PAYLOAD_RC != 0 )); then warn "The payload's entry script exited with status $PAYLOAD_RC."; fi
   fi
 }
+
+# ==============================================================================
+# Checks (--check): read-only. Each looks at what its step leaves behind and
+# changes nothing, so it is safe on a machine in use.
+# ==============================================================================
+FAILS=0
+pass() { printf '\033[1;32m  PASS\033[0m %-9s %s\n' "$CURRENT_STEP" "$*"; }
+fail() { printf '\033[1;31m  FAIL\033[0m %-9s %s\n' "$CURRENT_STEP" "$*"; FAILS=$((FAILS + 1)); }
+note() { printf '\033[1;33m  SKIP\033[0m %-9s %s\n' "$CURRENT_STEP" "$*"; }
+expect() {  # expect <description> <command...>: PASS if the command succeeds
+  local what="$1"; shift
+  if "$@" >/dev/null 2>&1; then pass "$what"; else fail "$what"; fi
+}
+
+check_hostname() {
+  [[ -n "$NEW_HOSTNAME" ]] || { note "no --hostname given"; return 0; }
+  expect "hostname is $NEW_HOSTNAME" test "$(hostname 2>/dev/null)" = "$NEW_HOSTNAME"
+  expect "/etc/hosts maps 127.0.1.1 to $NEW_HOSTNAME" grep -qE "^127\.0\.1\.1[[:space:]]+${NEW_HOSTNAME}([[:space:]]|\$)" /etc/hosts
+}
+
+check_timezone() {
+  [[ -n "$TIMEZONE" ]] || { note "no timezone configured"; return 0; }
+  local now=""
+  if has_systemd; then now="$(timedatectl show -p Timezone --value 2>/dev/null || true)"
+  else now="$(readlink /etc/localtime 2>/dev/null | sed 's|.*/zoneinfo/||')"; fi
+  expect "timezone is $TIMEZONE (found: ${now:-unknown})" test "$now" = "$TIMEZONE"
+}
+
+check_packages() {
+  has_apt || { note "no apt-get on this machine"; return 0; }
+  local p missing=()
+  # shellcheck disable=SC2086
+  for p in $BASE_PACKAGES $EXTRA_PACKAGES; do
+    [[ "$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)" == "install ok installed" ]] || missing+=("$p")
+  done
+  if [[ ${#missing[@]} -eq 0 ]]; then pass "base packages installed"; else fail "packages missing: ${missing[*]}"; fi
+  expect "unattended security upgrades configured" test -f /etc/apt/apt.conf.d/20auto-upgrades
+}
+
+check_user() {
+  if [[ "$KEY_USER" == root ]]; then note "the managed user is root"; return 0; fi
+  id "$KEY_USER" &>/dev/null || { fail "user $KEY_USER does not exist"; return 0; }
+  pass "user $KEY_USER exists"
+  local g groups; groups=" $(id -nG "$KEY_USER" 2>/dev/null) "
+  for g in sudo wheel; do
+    if getent group "$g" >/dev/null; then
+      if [[ "$groups" == *" $g "* ]]; then pass "$KEY_USER is in the $g group"
+      else fail "$KEY_USER is not in the $g group (fix as root: usermod -aG $g $KEY_USER)"; fi
+      break
+    fi
+  done
+  if command -v sudo &>/dev/null; then
+    expect "sudo lets $KEY_USER run commands as root" sudo -n -l -U "$KEY_USER" -- /bin/true
+  else
+    fail "sudo is not installed"
+  fi
+  local status; status="$(passwd -S "$KEY_USER" 2>/dev/null | awk '{print $2}')"
+  if [[ "$status" == P || "$status" == PS ]]; then pass "$KEY_USER has a password, so sudo can ask for it"
+  else fail "$KEY_USER has no usable password (passwd -S: ${status:-?}), so sudo cannot be used"; fi
+}
+
+check_keys() {
+  id "$KEY_USER" &>/dev/null || { fail "user $KEY_USER does not exist, so it has no keys"; return 0; }
+  expect "key sync installed ($SYNC_BIN)" test -x "$SYNC_BIN"
+  expect "key sync settings ($ETC_DIR/client.conf)" test -f "$ETC_DIR/client.conf"
+  local ak n=0; ak="$(user_home "$KEY_USER")/.ssh/authorized_keys"
+  if [[ -f "$ak" ]]; then
+    n="$(awk '/^# >>> purrbrews-bootstrap managed keys/{on=1; next} /^# <<< purrbrews-bootstrap managed keys/{on=0} on && /^(ssh-|ecdsa-|sk-)/{c++} END{print c+0}' "$ak")"
+  fi
+  if (( n > 0 )); then pass "$n managed key(s) in $ak"; else fail "no managed keys in $ak"; fi
+  if has_systemd; then
+    expect "${UNIT}.timer is enabled and active" systemctl is-active --quiet "${UNIT}.timer"
+  else
+    expect "key sync scheduled in /etc/cron.d/${UNIT}" test -f "/etc/cron.d/${UNIT}"
+  fi
+}
+
+check_ssh() {
+  command -v sshd &>/dev/null || { note "no SSH server installed"; return 0; }
+  local allow="${SSH_ALLOW_USERS:-$KEY_USER}" eff
+  expect "hardening drop-in in place" test -f /etc/ssh/sshd_config.d/00-purrbrews-bootstrap.conf
+  install -d -m 755 /run/sshd 2>/dev/null || true
+  eff="$(sshd -T 2>/dev/null || true)"
+  [[ -n "$eff" ]] || { fail "sshd -T gave nothing: the SSH configuration does not load"; return 0; }
+  expect "password login off" grep -qx 'passwordauthentication no' <<<"$eff"
+  expect "root login not by password" grep -qE '^permitrootlogin (no|prohibit-password|without-password)$' <<<"$eff"
+  local u
+  for u in $allow; do expect "$u may log in over SSH" grep -qE "^allowusers( .*)? ${u}( |\$)" <<<"$eff"; done
+}
+
+check_power() {
+  [[ "$DISABLE_SLEEP" == true ]] || { note "DISABLE_SLEEP is off"; return 0; }
+  has_systemd || { note "no systemd"; return 0; }
+  expect "lid switch ignored" test -f /etc/systemd/logind.conf.d/50-purrbrews-bootstrap.conf
+  expect "suspend masked" test "$(systemctl is-enabled suspend.target 2>/dev/null)" = masked
+}
+
+check_journald() {
+  has_systemd || { note "no systemd"; return 0; }
+  expect "journald settings in place" test -f /etc/systemd/journald.conf.d/50-purrbrews-bootstrap.conf
+  expect "journal kept on disk (/var/log/journal)" test -d /var/log/journal
+}
+
+check_docker() {
+  command -v docker &>/dev/null || { fail "docker is not installed"; return 0; }
+  expect "Docker daemon answers" docker info
+  expect "compose plugin works" docker compose version
+  expect "container logs rotated (daemon.json)" jq -e '."log-opts"."max-size"' /etc/docker/daemon.json
+}
+
+check_firewall() {
+  [[ "$ENABLE_UFW" == true ]] || { note "ENABLE_UFW is off"; return 0; }
+  command -v ufw &>/dev/null || { fail "ufw is not installed"; return 0; }
+  local st; st="$(ufw status 2>/dev/null || true)"
+  expect "UFW active" grep -q '^Status: active' <<<"$st"
+  expect "SSH allowed in" grep -qE '^22/tcp[[:space:]]+ALLOW' <<<"$st"
+  if command -v docker &>/dev/null; then
+    local have=""; [[ -f /usr/local/bin/ufw-docker ]] && have="$(sha256sum /usr/local/bin/ufw-docker | cut -d' ' -f1)"
+    expect "ufw-docker ${UFW_DOCKER_VERSION} installed" test "$have" = "$UFW_DOCKER_SHA256"
+    expect "ufw-docker rules loaded" ufw-docker check --docker-subnets
+  fi
+}
+
+check_payload() {
+  [[ "$HAS_PAYLOAD" == 1 ]] || { note "the server has no payload"; return 0; }
+  local dir="$VAR_DIR/payload"
+  [[ -f "$dir/SHA256SUMS" ]] || { fail "payload never downloaded ($dir)"; return 0; }
+  expect "payload on disk matches its checksums" bash -c 'cd "$1" && sha256sum --quiet -c SHA256SUMS' _ "$dir"
+  note "whether the entry script did its job is for the payload to check"
+}
+
+if $CHECK; then
+  # A check that cannot look is a FAIL, never an abort: carry on to the next.
+  set +e; trap - ERR
+  say "Checking '$CLIENT_NAME' ($OS_PRETTY) for user '$KEY_USER': nothing is changed"
+  for s in $STEPS; do
+    if step_enabled "$s"; then CURRENT_STEP="$s"; "check_$s"; fi
+  done
+  if (( FAILS > 0 )); then
+    printf '\n\033[1;31m[bootstrap] %s check(s) failed.\033[0m Run the same command without --check to repair them.\n' "$FAILS" >&2
+    exit 1
+  fi
+  say "All checks passed."
+  exit 0
+fi
 
 # ==============================================================================
 # Run

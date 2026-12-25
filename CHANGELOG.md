@@ -2,6 +2,10 @@
 
 ## Client scripts (no release needed; they are read live from `client/`)
 
+- 2026-12-25: `--check` checks every step's result and changes nothing:
+  PASS, FAIL or SKIP per item, exit 1 on any FAIL. It catches a managed user
+  who has lost sudo.
+
 - 2026-11-16: the installer now prepares the whole machine, in steps:
   hostname, timezone, packages, user, keys, ssh, power, journald, docker,
   firewall, payload. Choose with `--only` / `--skip`; `--only keys` is the old
