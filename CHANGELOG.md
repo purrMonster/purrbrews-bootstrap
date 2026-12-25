@@ -2,6 +2,10 @@
 
 ## Client scripts (no release needed; they are read live from `client/`)
 
+- 2026-12-26: `installer/make-installer.sh` builds an unattended Debian install
+  image for one machine: preseeded, guarded by the target disk's id, and running
+  the one-liner on first boot through a one-shot systemd service.
+
 - 2026-12-26: the key sync reads and writes `authorized_keys` with the managed
   user's own rights (`runuser`, or `setpriv`, from util-linux), never root's.
   Before, a link the user planted in `~/.ssh` made root overwrite any file and
