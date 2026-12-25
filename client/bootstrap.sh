@@ -59,6 +59,7 @@ BASE_PACKAGES="ca-certificates curl gnupg git sudo openssl openssh-server
 EXTRA_PACKAGES=""           # anything else you want on every machine
 
 SSH_ALLOW_USERS=""          # empty: only the managed user may log in over SSH
+SUDOERS_DROPIN=true         # the user step: also a sudoers.d entry, so leaving the sudo group can't lock you out
 DISABLE_SLEEP=true          # the power step
 JOURNAL_MAX_USE="500M"      # the journald step
 
@@ -224,6 +225,28 @@ step_user() {
   if [[ -n "$admin_group" ]]; then usermod -aG "$admin_group" "$KEY_USER"
   else warn "No sudo or wheel group here: give $KEY_USER admin rights yourself."; fi
 
+  # The group alone is one 'gpasswd -d' away from a machine nobody can repair
+  # over SSH (root login is off). A sudoers.d entry keeps the managed user's
+  # sudo, still behind its password, whatever happens to the group.
+  local dropin=""
+  if [[ "$SUDOERS_DROPIN" == true ]]; then
+    if command -v visudo &>/dev/null && grep -qE '^[@#]includedir[[:space:]]+/etc/sudoers\.d' /etc/sudoers 2>/dev/null; then
+      local file="/etc/sudoers.d/50-purrbrews-bootstrap-${KEY_USER}" tmp
+      tmp="$(mktemp)"
+      printf '# %s: %s keeps sudo (with its password) even outside the %s group.\n%s ALL=(ALL:ALL) ALL\n' \
+        "$MARK" "$KEY_USER" "${admin_group:-sudo}" "$KEY_USER" > "$tmp"
+      if visudo -cqf "$tmp"; then
+        install -m 0440 -o root -g root "$tmp" "$file"; rm -f "$tmp"
+        visudo -cq || { rm -f "$file"; die "sudo's configuration no longer checks out with $file: removed it again."; }
+        dropin=", and in $file"
+      else
+        rm -f "$tmp"; warn "visudo refused the sudoers entry for $KEY_USER: left the group as the only route to sudo."
+      fi
+    else
+      warn "No visudo, or /etc/sudoers does not read /etc/sudoers.d: only the ${admin_group:-admin} group gives $KEY_USER sudo."
+    fi
+  fi
+
   # sudo must ask for a password: SSH is key-only, the password is what gates root.
   local status; status="$(passwd -S "$KEY_USER" 2>/dev/null | awk '{print $2}')"
   if [[ "$status" != P && "$status" != PS ]]; then
@@ -241,7 +264,7 @@ step_user() {
       warn "Generated a sudo password for $KEY_USER in $file (root only). Store it somewhere safe, then delete the file."
     fi
   fi
-  ok "$KEY_USER exists${admin_group:+, in the $admin_group group}, sudo asks for a password"
+  ok "$KEY_USER exists${admin_group:+, in the $admin_group group}${dropin}, sudo asks for a password"
 }
 
 step_keys() {

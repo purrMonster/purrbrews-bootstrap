@@ -10,6 +10,10 @@
   hostname, timezone, packages, user, keys, ssh, power, journald, docker,
   firewall, payload. Choose with `--only` / `--skip`; `--only keys` is the old
   behaviour. Site settings are a block at the top of `client/bootstrap.sh`.
+- 2026-12-25: the user step also gives the managed user sudo through
+  `/etc/sudoers.d/50-purrbrews-bootstrap-<user>` (checked with `visudo`, still
+  behind its password), so taking it out of the `sudo` group no longer locks a
+  key-only machine out. `SUDOERS_DROPIN=false` in the settings block leaves it out.
 
 ## 1.1.0
 
