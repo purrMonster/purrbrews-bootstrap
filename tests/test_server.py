@@ -344,6 +344,13 @@ class Scripts(unittest.TestCase):
         self.assertLess(steps.index("keys"), steps.index("ssh"))          # never harden before keys exist
         self.assertLess(steps.index("docker"), steps.index("firewall"))   # ufw-docker needs Docker
 
+    def test_every_step_has_a_check(self):
+        text = (ROOT / "client" / "bootstrap.sh").read_text()
+        r = subprocess.run(["bash", str(ROOT / "client" / "bootstrap.sh"), "--list-steps"], capture_output=True, text=True)
+        for s in r.stdout.split():                   # --check looks at every step's result
+            self.assertIn(f"check_{s}() {{", text, s)
+        self.assertIn("--check", text.split("set -Eeuo pipefail")[0])   # documented in the header
+
     def test_installer_refuses_to_run_outside_the_wrapper(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith("PB_")}
         r = subprocess.run(["bash", str(ROOT / "client" / "bootstrap.sh")], capture_output=True, text=True, env=env)

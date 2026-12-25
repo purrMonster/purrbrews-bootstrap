@@ -115,6 +115,18 @@ Other options: `--user NAME` (the managed user), `--name NAME` (how the machine
 appears in the client list), `--hostname NAME`, `--timezone ZONE`, `--yes`
 (ask nothing), and `--` followed by arguments for the payload's entry script.
 
+**Check a machine without changing it** with `--check` and the same options
+as the install (`--user`, `--hostname`, `--only`, `--skip`). Each step's result
+gets a PASS, FAIL or SKIP line: the user exists, is in the `sudo` group, may
+use sudo and has a password; the key sync is scheduled and the keys are there;
+SSH is key-only; Docker answers; UFW is on; the payload matches its checksums.
+It exits 1 if anything failed. Run the same command without `--check` to repair
+what failed, then check again:
+
+```bash
+curl -fsSk https://<server>:8443/bootstrap.sh | sudo PB_PIN='sha256//…' bash -s -- --user admin --check
+```
+
 Site settings (timezone, extra packages, who may log in over SSH, the local
 network, which steps run by default) are a block at the top of
 `client/bootstrap.sh`. Edit it on the server machine; the next client gets it.
