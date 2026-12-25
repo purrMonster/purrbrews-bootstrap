@@ -147,6 +147,49 @@ from `authorized_keys`. The other steps leave files marked
 "Managed by purrbrews-bootstrap" (under `/etc/ssh/sshd_config.d`,
 `/etc/systemd/*.conf.d`, `/etc/apt/apt.conf.d`).
 
+## Unattended install image (optional)
+
+`installer/make-installer.sh` turns a Debian netinst ISO into one that installs
+**one** machine with no keyboard, then runs this server's one-liner on its first
+boot. Write it to a USB stick, boot the machine from it, and come back to a
+machine that `--check` has passed.
+
+```bash
+openssl passwd -6 > web1.hash            # the user's sudo password, typed twice; only its hash is used
+ls -l /dev/disk/by-id/                   # on the machine: the disk to erase (no sudo needed)
+bash installer/make-installer.sh --iso debian-13.x.y-amd64-netinst.iso \
+  --server https://192.0.2.10:8443 --pin 'sha256//…' --user admin \
+  --hostname web1 --disk nvme-Samsung_SSD_980_1TB_S64DNX0R123456 \
+  --password-hash-file web1.hash --out web1-installer.iso
+sudo dd if=web1-installer.iso of=/dev/<stick> bs=4M conv=fsync status=progress
+```
+
+It needs `xorriso`, `cpio` and `gzip`; `--help` shows how to run it in a Debian
+container instead (on macOS, for example).
+
+What the image does:
+
+| When | What |
+|---|---|
+| boot menu | two entries: *Install web1, ERASING disk …* (the default after `--timeout`, 10 s) and *Do not install*. With `--ask` the default is not to install, so installing takes one key press |
+| before partitioning | finds the disk by its `/dev/disk/by-id` name and **powers off without writing anything** if it isn't in the machine, if it is the stick itself, or if this same image already installed it (a stick left in at reboot) |
+| install | the whole named disk, nothing else: other disks stay as they were. `--keep-mount LABEL=srv:/srv` mounts an existing file system on another disk. No root password; the user gets sudo with the password from the hash |
+| first boot | `purrbrews-firstboot.service` waits until this server answers with the pinned key, runs the one-liner with `--yes` and your `--bootstrap-args` and `--payload-args`, runs `--check`, and switches itself off. If something fails it tries again every 5 minutes. Watch it with `journalctl -fu purrbrews-firstboot` or on the screen |
+
+Still by hand: plugging the stick in and choosing it in the firmware's boot
+menu (F12 on many machines), unless the machine already boots from USB first.
+
+Safety:
+
+- **One image per machine and per install.** Its hostname, its disk and a
+  random build id are inside. To reinstall the same machine later, build a new
+  image; the old one refuses.
+- **The image holds the password hash and the server's address.** Nothing
+  secret is in this repository; keep the `.iso` and the `.hash` off shared
+  drives and delete them afterwards.
+- **It erases the named disk.** Copy off whatever is on it first, and check
+  the copy, before you boot the stick.
+
 ## Client scripts
 
 What a new machine runs comes in two parts, on purpose:
@@ -266,6 +309,7 @@ web/admin.html       the admin page
 wrapper.sh           the small script in the image: pins the server, fetches the installer
 client/bootstrap.sh  the installer a new machine runs   } read live from this folder,
 client/sync.sh       the key sync installed on each one } never built into the image
+installer/           make-installer.sh and what it puts into an unattended install image
 compose.yaml         run a released image;  compose.build.yaml  build locally
 scripts/release.sh   cut a release
 .github/workflows/   ci.yml (tests on every push), release.yml (publish on a tag)
