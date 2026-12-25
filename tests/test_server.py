@@ -354,6 +354,14 @@ class Scripts(unittest.TestCase):
             r = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_sudoers_entry_is_checked_before_it_is_used(self):
+        text = (ROOT / "client" / "bootstrap.sh").read_text()
+        user = text.split("step_user() {")[1].split("\n}\n")[0]
+        self.assertIn('visudo -cqf "$tmp"', user)                  # the new entry on its own
+        self.assertIn("visudo -cq ||", user)                        # sudo as a whole, after it is in place
+        self.assertIn("install -m 0440 -o root -g root", user)
+        self.assertLess(user.index("visudo -cqf"), user.index("install -m 0440"))
+
 
 class Release(unittest.TestCase):
     """The version must agree everywhere, or a tag publishes the wrong thing."""

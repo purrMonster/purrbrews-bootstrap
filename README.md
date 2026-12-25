@@ -96,7 +96,7 @@ at a time. Every step is safe to run again.
 | `hostname` | renames the machine. Only with `--hostname NAME` |
 | `timezone` | sets the timezone. Only if one is configured or `--timezone` is given |
 | `packages` | full upgrade, base tools, unattended security upgrades (apt systems) |
-| `user` | makes sure the managed user exists, can `sudo`, and that sudo asks for a password |
+| `user` | makes sure the managed user exists, can `sudo` (through the `sudo` group and a `/etc/sudoers.d` entry, so removing it from the group cannot lock you out), and that sudo asks for a password |
 | `keys` | installs the key sync, pulls the SSH public keys into a marked block of `~/.ssh/authorized_keys`, and schedules it (systemd timer, or cron) |
 | `ssh` | key-only SSH: no passwords, no root login, only the allowed users. Refuses if the user has no keys, and asks first when you are connected over SSH |
 | `power` | never sleeps: lid ignored, suspend and hibernate masked |
