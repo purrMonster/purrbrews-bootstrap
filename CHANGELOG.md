@@ -2,6 +2,9 @@
 
 ## Client scripts (no release needed; they are read live from `client/`)
 
+- 2026-12-25: `installer/make-installer.sh` builds an unattended Debian install
+  image for one machine: preseeded, guarded by the target disk's id, and running
+  the one-liner on first boot through a one-shot systemd service.
 - 2026-12-25: `--check` checks every step's result and changes nothing:
   PASS, FAIL or SKIP per item, exit 1 on any FAIL. It catches a managed user
   who has lost sudo.

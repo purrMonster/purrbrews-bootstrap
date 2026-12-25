@@ -1,0 +1,17 @@
+[Unit]
+Description=purrbrews-bootstrap: fetch and run the bootstrap after an unattended install
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=!/var/lib/purrbrews-firstboot.done
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/purrbrews-firstboot
+Restart=on-failure
+RestartSec=300
+TimeoutStartSec=infinity
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

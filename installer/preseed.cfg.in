@@ -1,0 +1,64 @@
+# preseed.cfg: answers every question of the Debian installer, so it runs with
+# no keyboard. Filled in by make-installer.sh; @NAME@ fields are replaced.
+# It lives inside the image's initrd, never on a server.
+
+# Language, keyboard, network
+d-i debian-installer/locale string en_US.UTF-8
+d-i keyboard-configuration/xkb-keymap select us
+d-i netcfg/choose_interface select auto
+d-i netcfg/get_hostname string @HOSTNAME@
+d-i netcfg/get_domain string
+d-i netcfg/hostname string @HOSTNAME@
+d-i hw-detect/load_firmware boolean true
+
+# Packages come from this mirror
+d-i mirror/country string manual
+d-i mirror/http/hostname string @MIRROR@
+d-i mirror/http/directory string /debian
+d-i mirror/http/proxy string
+
+# No root password: the first user gets sudo. Its password is a hash made on
+# the machine that built the image.
+d-i passwd/root-login boolean false
+d-i passwd/user-fullname string
+d-i passwd/username string @USER@
+d-i passwd/user-password-crypted password @PASSWORD_HASH@
+
+# Clock
+d-i clock-setup/utc boolean true
+d-i time/zone string @TIMEZONE@
+d-i clock-setup/ntp boolean true
+
+# Disk: early.sh finds the one disk this image may erase (by its id), and
+# stops the machine before anything is written if it isn't there.
+d-i partman/early_command string sh /pb/early.sh
+d-i partman-auto/method string regular
+d-i partman-auto/choose_recipe select atomic
+d-i partman-lvm/device_remove_lvm boolean true
+d-i partman-md/device_remove_md boolean true
+d-i partman-lvm/confirm boolean true
+d-i partman-lvm/confirm_nooverwrite boolean true
+d-i partman-efi/non_efi_system boolean true
+d-i partman-partitioning/choose_label select gpt
+d-i partman-partitioning/default_label string gpt
+d-i partman-partitioning/confirm_write_new_label boolean true
+d-i partman/choose_partition select finish
+d-i partman/confirm boolean true
+d-i partman/confirm_nooverwrite boolean true
+
+# Software: SSH, and what the bootstrap needs to start
+d-i apt-setup/cdrom/set-first boolean false
+d-i apt-setup/non-free-firmware boolean true
+tasksel tasksel/first multiselect ssh-server
+d-i pkgsel/include string curl openssl ca-certificates sudo
+d-i pkgsel/upgrade select full-upgrade
+popularity-contest popularity-contest/participate boolean false
+
+# Boot loader on the same disk (early.sh sets grub-installer/bootdev)
+d-i grub-installer/only_debian boolean true
+d-i grub-installer/with_other_os boolean false
+
+# Then: the first-boot service that runs the bootstrap, and reboot
+d-i preseed/late_command string sh /pb/late.sh
+d-i finish-install/reboot_in_progress note
+d-i cdrom-detect/eject boolean true
