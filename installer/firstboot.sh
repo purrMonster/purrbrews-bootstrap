@@ -13,12 +13,17 @@ DONE="${PB_FIRSTBOOT_DONE:-/var/lib/purrbrews-firstboot.done}"
 say() { printf '[purrbrews-firstboot] %s\n' "$*"; }
 
 wrapper="$(mktemp)"; trap 'rm -f "$wrapper"' EXIT
-tries=0
-until curl -fsS --proto '=https' -k --pinnedpubkey "$PIN" --max-time 20 -o "$wrapper" "$SERVER/bootstrap.sh"; do
-  tries=$((tries + 1))
-  say "the bootstrap server at $SERVER does not answer with the pinned key yet (try $tries); again in 30 s"
-  sleep 30
-done
+# Fetch the one-liner's script, waiting for as long as the server is away (the
+# machine it runs on may be asleep). curl refuses any other TLS key.
+fetch() {
+  local tries=0
+  until curl -fsS --proto '=https' -k --pinnedpubkey "$PIN" --max-time 20 -o "$wrapper" "$SERVER/bootstrap.sh"; do
+    tries=$((tries + 1))
+    say "the bootstrap server at $SERVER does not answer with the pinned key yet (try $tries); again in 30 s"
+    sleep 30
+  done
+}
+fetch
 
 # Word splitting is wanted: the options were written one word each.
 # shellcheck disable=SC2086
@@ -26,6 +31,10 @@ PB_PIN="$PIN" bash "$wrapper" --yes --user "$PB_USER" --hostname "$PB_HOSTNAME" 
 rc=$?
 if (( rc != 0 )); then say "the bootstrap ended with status $rc; trying again in 5 minutes"; exit "$rc"; fi
 
+# A payload may move the machine to another address as its last step and roll
+# that back within about a minute if it fails; let it settle before checking.
+sleep "${PB_FIRSTBOOT_SETTLE:-75}"
+fetch
 # shellcheck disable=SC2086
 if PB_PIN="$PIN" bash "$wrapper" --user "$PB_USER" --hostname "$PB_HOSTNAME" $BOOTSTRAP_ARGS --check; then
   install -d "$(dirname "$DONE")"; date -u +%FT%TZ > "$DONE"

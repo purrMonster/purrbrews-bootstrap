@@ -93,6 +93,53 @@ class Installer(unittest.TestCase):
             self.assertEqual(subprocess.run(["sh", "-n", str(INST / f)]).returncode, 0, f)
 
 
+@unittest.skipUnless(shutil.which("xorriso") and shutil.which("cpio"), "xorriso or cpio not installed")
+class Image(unittest.TestCase):
+    """A real build and --verify, on a stand-in ISO laid out like a Debian netinst (UEFI boot entry only)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="pb-img-"))
+        src = self.tmp / "src"
+        for d in ("install.amd", "boot/grub"):
+            (src / d).mkdir(parents=True)
+        (src / "install.amd/vmlinuz").write_bytes(b"kernel")
+        ird = self.tmp / "ird"; ird.mkdir(); (ird / "init").write_text("#!/bin/sh\n")
+        subprocess.run(f'cd "{ird}" && find . | cpio -o -H newc --quiet | gzip > "{src}/install.amd/initrd.gz"',
+                       shell=True, check=True)
+        (src / "boot/grub/grub.cfg").write_text("menuentry original {}\n")
+        (src / "boot/grub/efi.img").write_bytes(b"\0" * 1474560)
+        self.iso = self.tmp / "netinst.iso"
+        subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-r", "-o", str(self.iso), "-e", "boot/grub/efi.img",
+                        "-no-emul-boot", str(src)], check=True, capture_output=True)
+        self.hash = self.tmp / "hash"; self.hash.write_text("$6$salt$" + "x" * 86 + "\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def mk(self, *args):
+        return subprocess.run(["bash", str(INST / "make-installer.sh"), *args], capture_output=True, text=True)
+
+    def test_build_then_verify(self):
+        out = self.tmp / "web1.iso"
+        r = self.mk("--iso", str(self.iso), "--out", str(out), "--server", "https://192.0.2.10:8443", "--pin", PIN,
+                    "--hostname", "web1", "--disk", "nvme-Model_SERIAL1", "--password-hash-file", str(self.hash),
+                    "--payload-args", "web1 --yes")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("passed. When booted it will:", r.stdout)       # every build verifies its result
+        v = self.mk("--verify", str(out))
+        self.assertEqual(v.returncode, 0, v.stdout + v.stderr)
+        self.assertIn("install   web1", v.stdout)
+        self.assertIn("ERASE     /dev/disk/by-id/nvme-Model_SERIAL1, and no other disk", v.stdout)
+        self.assertIn(PIN, v.stdout)
+        self.assertIn("payload web1 --yes", v.stdout)
+        self.assertNotIn("x" * 20, v.stdout)                          # the hash is checked, never printed
+
+    def test_an_image_it_did_not_make_fails(self):
+        v = self.mk("--verify", str(self.iso))
+        self.assertNotEqual(v.returncode, 0)
+        self.assertIn("DISK_ID is not in the image", v.stdout)
+
+
 class DiskGuard(unittest.TestCase):
     """early.sh decides whether this machine may be erased; PB_TEST makes it exit instead of powering off."""
 
@@ -119,6 +166,7 @@ class DiskGuard(unittest.TestCase):
 
     def run_guard(self):
         env = dict(os.environ, PB_TEST="1", PB_SETTINGS=str(self.t / "settings"), PB_BYID_DIR=str(self.t / "byid"),
+                   PB_SYS_BLOCK=str(self.t / "sys"),
                    PB_MOUNTS=str(self.t / "mounts"), PATH=f"{self.t / 'bin'}:{os.environ['PATH']}")
         return subprocess.run(["sh", str(INST / "early.sh")], capture_output=True, text=True, env=env)
 
@@ -140,6 +188,31 @@ class DiskGuard(unittest.TestCase):
         self.assertIn("already installed by this stick", r.stderr)
         self.settings("nvme-Model_SERIAL1", "99990000")        # a new build may install again
         self.assertEqual(self.run_guard().returncode, 0)
+
+    def test_a_stick_left_in_is_seen_without_blkid(self):
+        """The label is read from the ext4 superblock, so an installer whose blkid can't read ext4 still stops."""
+        self.blkid("exit 1")
+        part = self.t / "dev/nvme0n1p1"
+        with open(part, "wb") as f:
+            f.write(b"\0" * 1144 + b"pb-1234abcd" + b"\0" * 5 + b"\0" * 900)
+        r = self.run_guard()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("already installed by this stick", r.stderr)
+
+    def test_a_missing_disk_lists_the_disks_there_are(self):
+        self.settings("unknown", "1234abcd")
+        os.symlink(self.t / "dev/nvme0n1p1", self.t / "byid/nvme-Model_SERIAL1-part1")
+        os.symlink(self.t / "dev/sdb", self.t / "byid/usb-Stick_X-0:0")
+        os.symlink(self.t / "dev/nvme0n1", self.t / "byid/nvme-eui.0025385")
+        (self.t / "sys/nvme0n1").mkdir(parents=True)
+        (self.t / "sys/nvme0n1/size").write_text("1953525168\n")
+        r = self.run_guard()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("nothing was written", r.stderr)
+        self.assertIn("nvme-Model_SERIAL1  (nvme0n1, 1000 GB)", r.stderr)
+        self.assertIn("usb-Stick_X-0:0  (sdb)", r.stderr)
+        self.assertNotIn("-part1", r.stderr)
+        self.assertNotIn("eui", r.stderr)
 
     def test_never_the_installer_medium(self):
         (self.t / "mounts").write_text(f"{self.t}/dev/nvme0n1 /cdrom vfat ro 0 0\n")

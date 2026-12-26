@@ -176,6 +176,16 @@ sudo dd if=web1-installer.iso of=/dev/<stick> bs=4M conv=fsync status=progress
 It needs `xorriso`, `cpio` and `gzip`; `--help` shows how to run it in a Debian
 container instead (on macOS, for example).
 
+**Don't know the disk's name** and the machine has no system to ask? Build it
+with `--disk unknown` and boot it. The installer stops before writing anything
+and shows the disks it sees, by the names `--disk` takes, for two minutes; then
+build again with the right one.
+
+**Check an image before you write it** with `--verify web1-installer.iso`. It
+changes nothing and says what the image will do: the machine, the one disk it
+erases, the user, the server and pin, and whether the boot menu installs by
+itself. Every build runs it on its result.
+
 What the image does:
 
 | When | What |

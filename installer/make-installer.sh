@@ -28,13 +28,21 @@
 #   --mirror HOST              Debian mirror (default: deb.debian.org)
 #   --keep-mount LABEL=x:/dir  an existing file system to leave alone and mount
 #                              at /dir (repeatable), e.g. a data disk
-#   --bootstrap-args "…"       more bootstrap options, e.g. "--skip firewall"
+#   --bootstrap-args "…"       more bootstrap options, e.g. "--skip firewall"; one word
+#                              per value, so repeat an option rather than quote a list
 #   --payload-args "…"         arguments for the payload's entry script (after --)
 #   --timeout SECONDS          boot menu wait before the default entry (default: 10)
 #   --ask                      make "do not install" the default boot entry, so
 #                              installing needs a key press
 #   --tree-only DIR            write the files that go into the image to DIR and
 #                              stop (no ISO tools needed; for checking them)
+#   --verify FILE              check an image this script made, change nothing, and
+#                              say what it will do: machine, disk, user, server, pin.
+#                              Every build runs this on its result as its last step.
+#
+# To find the disk's name on a machine that has no system to ask, build with
+# --disk unknown and boot it: the installer stops before writing anything and
+# lists the disks it sees, by the names --disk takes, for two minutes.
 #
 # Needs: bash, xorriso, cpio, gzip, openssl. On macOS, or anywhere without them:
 #   docker run --rm -v "$PWD:/w" -w /w debian:trixie sh -c \
@@ -52,7 +60,7 @@ say() { printf 'make-installer: %s\n' "$*"; }
 
 ISO=""; OUT=""; SERVER=""; PIN=""; HOST=""; DISK=""; HASH_FILE=""; USER_NAME="admin"
 TIMEZONE="Etc/UTC"; MIRROR="deb.debian.org"; KEEP=(); BOOTSTRAP_ARGS=""; PAYLOAD_ARGS=""
-TIMEOUT=10; ASK=false; TREE=""
+TIMEOUT=10; ASK=false; TREE=""; VERIFY=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --iso) ISO="${2:?}"; shift 2 ;;
@@ -71,10 +79,57 @@ while [[ $# -gt 0 ]]; do
     --timeout) TIMEOUT="${2:?}"; shift 2 ;;
     --ask) ASK=true; shift ;;
     --tree-only) TREE="${2:?}"; shift 2 ;;
+    --verify) VERIFY="${2:?}"; shift 2 ;;
     -h|--help) sed -n '2,/^set -Eeuo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1 (see --help)" ;;
   esac
 done
+
+# --- verify: read an image back and say what it will do ---------------------------
+# Only text that make-installer.sh wrote is read, from the image's grub.cfg and
+# from the extra archive at the end of its initrd. The password hash is checked
+# for being there, never printed.
+verify() {
+  local iso="$1" v
+  [[ -f "$iso" ]] || die "--verify: no such file '$iso'"
+  for t in xorriso gzip; do command -v "$t" >/dev/null || die "--verify needs $t (see --help for the Docker way)"; done
+  v="$(mktemp -d)"
+  xorriso -osirrox on -indev "$iso" -extract /boot/grub/grub.cfg "$v/grub.cfg" \
+    -extract /install.amd/initrd.gz "$v/initrd.gz" >/dev/null 2>&1 || { rm -rf "$v"; die "$iso: could not read its grub.cfg and initrd"; }
+  xorriso -indev "$iso" -report_el_torito plain > "$v/boot.txt" 2>/dev/null || true
+  gzip -dc "$v/initrd.gz" 2>/dev/null | LC_ALL=C grep -a -E \
+    '^(DISK_ID|BUILD_ID|HOSTNAME_WANTED|MOUNTS_KEEP|SERVER|PIN|PB_USER|PB_HOSTNAME|BOOTSTRAP_ARGS|PAYLOAD_ARGS)=|^d-i (passwd/user-password-crypted|partman/early_command|preseed/late_command|netcfg/hostname) ' \
+    > "$v/found.txt" || true
+  local bad=0 key val
+  get() { sed -n "s/^$1=//p" "$v/found.txt" | head -n1 | sed "s/\\\\//g"; }
+  for key in DISK_ID BUILD_ID SERVER PIN PB_USER PB_HOSTNAME; do
+    [[ -n "$(get "$key")" ]] || { echo "  FAIL  $key is not in the image's initrd"; bad=1; }
+  done
+  for key in passwd/user-password-crypted partman/early_command preseed/late_command; do
+    grep -q "^d-i $key " "$v/found.txt" || { echo "  FAIL  the preseed has no $key"; bad=1; }
+  done
+  grep -q "^d-i passwd/user-password-crypted password \\\$" "$v/found.txt" \
+    || { echo "  FAIL  the preseed's password is not a crypt hash"; bad=1; }
+  val="$(get BUILD_ID)"
+  grep -q "^# Written by make-installer.sh (build $val)" "$v/grub.cfg" \
+    || { echo "  FAIL  the boot menu is not this build's ($val)"; bad=1; }
+  grep -q 'ERASING disk' "$v/grub.cfg" || { echo "  FAIL  the boot menu has no install entry"; bad=1; }
+  grep -qi 'uefi\|efi' "$v/boot.txt" || { echo "  FAIL  the image has no UEFI boot entry"; bad=1; }
+  if (( bad )); then rm -rf "$v"; die "$iso did not pass (above)"; fi
+  printf 'make-installer: %s passed. When booted it will:\n' "$iso"
+  printf '  install   %s  (build %s)\n' "$(get PB_HOSTNAME)" "$(get BUILD_ID)"
+  printf '  ERASE     /dev/disk/by-id/%s, and no other disk\n' "$(get DISK_ID)"
+  val="$(get MOUNTS_KEEP)"; val="${val//\"/}"
+  [[ -z "$val" ]] || printf '  keep      %s\n' "$val"
+  printf '  user      %s, with sudo and the password from your hash file\n' "$(get PB_USER)"
+  printf '  then run  the bootstrap from %s, pin %s\n' "$(get SERVER)" "$(get PIN)"
+  val="$(get BOOTSTRAP_ARGS)"; [[ -z "$val" || "$val" == "''" ]] || printf '            options %s\n' "$val"
+  val="$(get PAYLOAD_ARGS)"; [[ -z "$val" || "$val" == "''" ]] || printf '            payload %s\n' "$val"
+  grep -q '^set default=1' "$v/grub.cfg" && echo "  boot menu waits for a key press before installing (--ask)" \
+    || printf '  boot menu installs by itself after %s s\n' "$(sed -n 's/^set timeout=//p' "$v/grub.cfg")"
+  rm -rf "$v"
+}
+if [[ -n "$VERIFY" ]]; then verify "$VERIFY"; exit 0; fi
 
 # --- check everything before touching anything -------------------------------
 url_re='^https://[][A-Za-z0-9.:-]+$'
@@ -172,9 +227,15 @@ fi
 
 # --- the image -------------------------------------------------------------------
 say "reading $ISO"
-for f in /install.amd/vmlinuz /install.amd/initrd.gz /boot/grub/grub.cfg /isolinux/isolinux.cfg; do
+for f in /install.amd/vmlinuz /install.amd/initrd.gz /boot/grub/grub.cfg; do
   [[ -n "$(xorriso -indev "$ISO" -lsl "$f" 2>/dev/null)" ]] || die "$ISO has no $f: is it a Debian amd64 netinst ISO?"
 done
+# BIOS machines boot the netinst through isolinux where the ISO has it; UEFI
+# ones (and BIOS on images without isolinux) through GRUB.
+bios=()
+if [[ -n "$(xorriso -indev "$ISO" -lsl /isolinux/isolinux.cfg 2>/dev/null)" ]]; then
+  bios=(-map "$ISOLINUX" /isolinux/isolinux.cfg -map "$WORK/boot.txt" /isolinux/boot.txt)
+fi
 xorriso -osirrox on -indev "$ISO" -extract /install.amd/initrd.gz "$WORK/initrd.orig.gz" 2>/dev/null \
   || die "could not read the initrd from $ISO"
 # A second cpio archive after the first: the kernel unpacks both, so the
@@ -186,13 +247,13 @@ rm -f "$OUT"
 xorriso -indev "$ISO" -outdev "$OUT" \
   -map "$WORK/initrd.gz" /install.amd/initrd.gz \
   -map "$GRUB" /boot/grub/grub.cfg \
-  -map "$ISOLINUX" /isolinux/isolinux.cfg \
-  -map "$WORK/boot.txt" /isolinux/boot.txt \
+  ${bios[@]+"${bios[@]}"} \
   -boot_image any replay > "$WORK/xorriso.log" 2>&1 \
   || { cat "$WORK/xorriso.log" >&2; die "xorriso could not write $OUT"; }
 [[ -s "$OUT" && -n "$(xorriso -indev "$OUT" -lsl /install.amd/initrd.gz 2>/dev/null)" ]] \
   || die "the new image is missing its initrd"
 
 say "wrote $OUT (build $BUILD_ID) for $HOST, erasing $DISK"
+verify "$OUT"
 say "write it to a stick:  sudo dd if=$OUT of=/dev/<stick> bs=4M conv=fsync status=progress"
 say "it holds the password hash: delete it when the machine is done"
