@@ -2,6 +2,13 @@
 
 ## Client scripts (no release needed; they are read live from `client/`)
 
+- 2026-12-26: the key sync reads and writes `authorized_keys` with the managed
+  user's own rights (`runuser`, or `setpriv`, from util-linux), never root's.
+  Before, a link the user planted in `~/.ssh` made root overwrite any file and
+  hand it to the user, which got around the sudo password. Machines installed
+  earlier keep the old copy in `/usr/local/sbin` until the keys step runs
+  again (`--only keys`).
+
 - 2026-12-25: `--check` checks every step's result and changes nothing:
   PASS, FAIL or SKIP per item, exit 1 on any FAIL. It catches a managed user
   who has lost sudo.

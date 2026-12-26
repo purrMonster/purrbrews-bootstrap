@@ -138,7 +138,10 @@ for a container.
 The key sync is fail-safe. If the server is unreachable it changes nothing and
 exits `75` (not a failure). If a different TLS key answers, or the server
 returns no valid keys, it changes nothing and fails loudly. An outage never
-looks like "revoke everything".
+looks like "revoke everything". It runs as root but reads and writes
+`authorized_keys` with the managed user's own rights (`runuser`, or `setpriv`;
+both come with util-linux), so a link in the user's `~/.ssh` cannot make it
+touch any other file.
 
 To remove the key sync from a client: disable `purrbrews-bootstrap-sync.timer`
 (or delete `/etc/cron.d/purrbrews-bootstrap-sync`), delete

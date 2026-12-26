@@ -96,39 +96,62 @@ sort -u "$TMP/keys" -o "$TMP/keys"
 count="$(wc -l < "$TMP/keys" | tr -d ' ')"
 [[ "$count" -gt 0 ]] || die "The server returned zero valid keys — refusing to empty authorized_keys."
 
-# --- build the new file ----------------------------------------------------------------
-: > "$TMP/outside"
-if [[ -f "$AK_FILE" ]]; then
-  awk -v b="$BEGIN_MARK" -v e="$END_MARK" '
-    $0==b {skip=1; next}
-    $0==e {skip=0; next}
-    !skip {print}' "$AK_FILE" > "$TMP/outside"
-fi
-{
-  # Hand-added lines first, without trailing blank lines.
-  awk '{ lines[NR]=$0 } END { n=NR; while (n>0 && lines[n]=="") n--; for (i=1;i<=n;i++) print lines[i] }' "$TMP/outside"
-  printf '%s\n' "$BEGIN_MARK"
-  cat "$TMP/keys"
-  printf '%s\n' "$END_MARK"
-} > "$TMP/new_ak"
+# --- install --------------------------------------------------------------------------
+# Every read and write of the user's authorized_keys happens with the user's
+# own rights, never root's. The file and its folder belong to the user, so
+# root following a link the user planted there could overwrite any file on the
+# machine and hand it to the user (or copy a file like /etc/shadow into the
+# new authorized_keys). Done as the user, the kernel refuses that by itself.
+install_block() {  # install_block <file> <dry-run> <begin-mark> <end-mark> <count> <server-url> <user>; keys on stdin
+  set -Eeuo pipefail
+  local ak="$1" dry="$2" begin="$3" end="$4" count="$5" url="$6" who="$7" dir
+  dir="$(dirname "$ak")"
+  tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT   # global on purpose: the trap runs after the function returns
+  cat > "$tmp/keys"
+  : > "$tmp/outside"
+  if [[ -e "$ak" || -L "$ak" ]]; then
+    awk -v b="$begin" -v e="$end" '
+      $0==b {skip=1; next}
+      $0==e {skip=0; next}
+      !skip {print}' "$ak" > "$tmp/outside"
+  fi
+  {
+    # Hand-added lines first, without trailing blank lines.
+    awk '{ lines[NR]=$0 } END { n=NR; while (n>0 && lines[n]=="") n--; for (i=1;i<=n;i++) print lines[i] }' "$tmp/outside"
+    printf '%s\n' "$begin"
+    cat "$tmp/keys"
+    printf '%s\n' "$end"
+  } > "$tmp/new_ak"
 
-if [[ -f "$AK_FILE" ]] && cmp -s "$TMP/new_ak" "$AK_FILE"; then
-  log "authorized_keys already up to date for $KEY_USER ($count key(s))."
-  exit 0
-fi
-if $DRY_RUN; then
-  log "dry run: would write $count key(s) to $AK_FILE"
-  exit 0
-fi
+  if [[ -f "$ak" && ! -L "$ak" ]] && cmp -s "$tmp/new_ak" "$ak"; then
+    printf '[key-sync] authorized_keys already up to date for %s (%s key(s)).\n' "$who" "$count"
+    return 0
+  fi
+  if [[ "$dry" == true ]]; then
+    printf '[key-sync] dry run: would write %s key(s) to %s\n' "$count" "$ak"
+    return 0
+  fi
+  if [[ ! -d "$dir" ]]; then mkdir -p "$dir"; chmod 700 "$dir"; fi
+  # A fresh file made in the same folder, then renamed over the old one: the
+  # rename replaces a link itself and never writes through it.
+  local new; new="$(mktemp "${dir}/.authorized_keys.XXXXXX")"
+  cat "$tmp/new_ak" > "$new" || { rm -f "$new"; return 1; }
+  chmod 600 "$new"
+  mv -f "$new" "$ak" || { rm -f "$new"; return 1; }
+  printf '[key-sync] authorized_keys updated for %s: %s key(s) from %s.\n' "$who" "$count" "$url"
+}
 
-# --- install (atomic) ------------------------------------------------------------------
-ak_dir="$(dirname "$AK_FILE")"
-if [[ ! -d "$ak_dir" ]]; then
-  mkdir -p "$ak_dir"; chmod 700 "$ak_dir"
-  [[ "$(id -u)" -eq 0 ]] && chown "$KEY_USER:$key_group" "$ak_dir"
-fi
-cp "$TMP/new_ak" "${AK_FILE}.bootstrap-tmp"
-chmod 600 "${AK_FILE}.bootstrap-tmp"
-[[ "$(id -u)" -eq 0 ]] && chown "$KEY_USER:$key_group" "${AK_FILE}.bootstrap-tmp"
-mv -f "${AK_FILE}.bootstrap-tmp" "$AK_FILE"
-log "authorized_keys updated for $KEY_USER: $count key(s) from ${SERVER_URL}."
+as_key_user() {  # run a command with KEY_USER's rights (as is when not root, or when the user is root)
+  if [[ "$(id -u)" -ne 0 || "$KEY_USER" == root ]]; then "$@"; return; fi
+  if command -v runuser &>/dev/null; then
+    (cd / && runuser -u "$KEY_USER" -- "$@")
+  elif command -v setpriv &>/dev/null; then
+    (cd / && setpriv --reuid="$KEY_USER" --regid="$key_group" --init-groups --inh-caps=-all -- "$@")
+  else
+    die "Neither runuser nor setpriv (util-linux) is installed, so the keys cannot be written as $KEY_USER. Leaving authorized_keys unchanged."
+  fi
+}
+
+as_key_user bash -c "$(declare -f install_block); install_block \"\$@\"" install_block \
+  "$AK_FILE" "$DRY_RUN" "$BEGIN_MARK" "$END_MARK" "$count" "$SERVER_URL" "$KEY_USER" < "$TMP/keys" \
+  || die "Could not write $AK_FILE as $KEY_USER (is it a link, or not the user's own?). Left as it was."
