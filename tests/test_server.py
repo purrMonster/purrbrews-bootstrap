@@ -315,6 +315,64 @@ class Live(unittest.TestCase):
         self.assertEqual(ak.read_text(), before)
 
 
+    def test_sync_as_root_never_follows_the_users_links(self):
+        """Run as root for an unprivileged user, the sync must not write or read
+        through links that user planted in ~/.ssh (it used to: root overwrote the
+        link's target and handed it to the user)."""
+        if not shutil.which("curl"):
+            self.skipTest("curl not installed")
+        if os.geteuid() == 0:
+            prefix = []
+        elif shutil.which("sudo") and subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
+            prefix = ["sudo", "-n"]
+        else:
+            self.skipTest("needs root or passwordless sudo")
+        if subprocess.run(["id", "nobody"], capture_output=True).returncode != 0:
+            self.skipTest("no 'nobody' user")
+
+        def root(*cmd):
+            return subprocess.run(prefix + list(cmd), capture_output=True, text=True)
+
+        cookie = self.login()
+        self.adm("POST", "/api/keys", {"keys": KEY1}, cookie)
+        base = Path(tempfile.mkdtemp(prefix="pb-sync-root-"))
+        self.addCleanup(lambda: root("rm", "-rf", str(base)))
+        os.chmod(base, 0o755)
+        victim = base / "victim"                     # stands in for /etc/shadow
+        home = base / "home"
+        root("sh", "-c", f'umask 027; printf "root-only secret\\n" > "{victim}"')
+        root("install", "-d", "-m", "700", "-o", "nobody", str(home))
+        ak = home / ".ssh" / "authorized_keys"
+        conf = base / "client.conf"
+        conf.write_text(f"SERVER_URL=https://127.0.0.1:{self.cport}\nSERVER_PIN={self.app.pin}\nKEY_USER=nobody\n"
+                        f"CLIENT_NAME=root-test\nCLIENT_ID={'d' * 32}\nAUTHORIZED_KEYS_FILE={ak}\n")
+
+        def sync():
+            return root("bash", str(ROOT / "client" / "sync.sh"), "--config", str(conf))
+
+        def victim_intact():
+            self.assertEqual(root("cat", str(victim)).stdout, "root-only secret\n")
+            self.assertEqual(root("stat", "-c", "%U %a", str(victim)).stdout.split(), ["root", "640"])
+
+        # an ordinary sync still works, and the file is the user's own
+        r = sync(); self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(KEY1, root("cat", str(ak)).stdout)
+        self.assertEqual(root("stat", "-c", "%U %a", str(ak)).stdout.split(), ["nobody", "600"])
+
+        # the reviewer's reproduction: a link where 1.1 put its temporary file
+        root("rm", "-f", str(ak))
+        root("runuser", "-u", "nobody", "--", "ln", "-s", str(victim), f"{ak}.bootstrap-tmp")
+        r = sync(); self.assertEqual(r.returncode, 0, r.stderr)
+        victim_intact()
+        self.assertEqual(root("stat", "-c", "%U", str(ak)).stdout.strip(), "nobody")
+
+        # authorized_keys itself a link to a root-only file: refused, nothing read or written
+        root("rm", "-f", str(ak))
+        root("runuser", "-u", "nobody", "--", "ln", "-s", str(victim), str(ak))
+        r = sync(); self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        victim_intact()
+
+
 class Keys(unittest.TestCase):
     def test_fingerprint_matches_ssh_keygen(self):
         if not shutil.which("ssh-keygen"):
