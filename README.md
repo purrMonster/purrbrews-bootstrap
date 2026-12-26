@@ -32,7 +32,8 @@ or site settings are built in. Everything it remembers lives in one `data/` fold
 
 ```bash
 docker compose up -d
-docker compose logs bootstrap      # the admin token and the TLS pin
+docker compose logs bootstrap      # the TLS pin, and where the admin token is
+cat data/admin-token               # the admin token (not printed in the log)
 ```
 
 `compose.yaml` runs the release named by `BOOTSTRAP_VERSION` (set it in `.env`
@@ -62,8 +63,8 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build
 python3 server.py
 ```
 
-Then open <http://localhost:8444> and sign in with the admin token from the log
-(it is also in `data/admin-token`).
+Then open <http://localhost:8444> and sign in with the admin token from
+`data/admin-token` (the log only says where it is).
 
 ## Use it
 

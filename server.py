@@ -721,7 +721,9 @@ def main() -> None:
     if env("BOOTSTRAP_ADMIN_TOKEN"):
         log("admin token: taken from BOOTSTRAP_ADMIN_TOKEN")
     else:
-        log(f"admin token: {app.token}   (also in {data_dir / 'admin-token'})")
+        # Not the token itself: container logs outlive it and are read by more
+        # tools (Komodo, log shippers) than the data folder is.
+        log(f"admin token: in {data_dir / 'admin-token'} (read it with cat; it isn't logged)")
     log(f"TLS pin: {app.pin}")
     missing = app.missing_client_scripts()
     if missing:

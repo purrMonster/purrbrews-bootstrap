@@ -31,6 +31,12 @@
   behind its password), so taking it out of the `sudo` group no longer locks a
   key-only machine out. `SUDOERS_DROPIN=false` in the settings block leaves it out.
 
+## Unreleased
+
+- The server no longer prints a generated admin token to its log, only the
+  path of `data/admin-token`, because container logs are kept longer and read
+  by more tools than the data folder.
+
 ## 1.1.0
 
 - The installer is no longer built into the image. The image carries only a
