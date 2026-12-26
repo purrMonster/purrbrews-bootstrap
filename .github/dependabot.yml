@@ -1,0 +1,13 @@
+# Version updates, weekly, one grouped PR per ecosystem. The owner merges.
+version: 2
+updates:
+  # Actions are pinned by commit SHA; Dependabot moves the SHA and the
+  # version comment together.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}
+    groups:
+      actions: {patterns: ["*"]}
+  - package-ecosystem: docker
+    directory: /
+    schedule: {interval: weekly}
