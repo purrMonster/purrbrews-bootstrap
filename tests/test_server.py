@@ -347,6 +347,8 @@ class Live(unittest.TestCase):
             self.skipTest("needs root or passwordless sudo")
         if subprocess.run(["id", "nobody"], capture_output=True).returncode != 0:
             self.skipTest("no 'nobody' user")
+        if not shutil.which("runuser"):
+            self.skipTest("Linux only (runuser, GNU stat)")
 
         def root(*cmd):
             return subprocess.run(prefix + list(cmd), capture_output=True, text=True)

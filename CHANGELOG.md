@@ -1,14 +1,5 @@
 # Changelog
 
-## Unreleased (in the image: `web/admin.html`, `wrapper.sh`)
-
-- The admin page's command pins the first download: `curl -fsSk --proto =https
-  --pinnedpubkey 'sha256//…'` refuses to fetch anything unless the server shows
-  that TLS key. Before, `curl -k` fetched the script unverified and `PB_PIN` was
-  only checked inside the script it had just downloaded, so anything answering
-  on that address got root. The wget choice is gone (wget can't pin a key); in
-  its place a variant installs curl with apt first.
-
 ## Client scripts (no release needed; they are read live from `client/`)
 
 - 2026-12-26: the key sync reads and writes `authorized_keys` with the managed
@@ -31,11 +22,19 @@
   behind its password), so taking it out of the `sudo` group no longer locks a
   key-only machine out. `SUDOERS_DROPIN=false` in the settings block leaves it out.
 
-## Unreleased
+## 1.1.1
 
+- The admin page's command pins the first download: `curl -fsSk --proto =https
+  --pinnedpubkey 'sha256//…'` refuses to fetch anything unless the server shows
+  that TLS key. Before, `curl -k` fetched the script unverified and `PB_PIN` was
+  only checked inside the script it had just downloaded, so anything answering
+  on that address got root. The wget choice is gone (wget can't pin a key); in
+  its place a variant installs curl with apt first.
 - The server no longer prints a generated admin token to its log, only the
   path of `data/admin-token`, because container logs are kept longer and read
   by more tools than the data folder.
+- **Upgrading from 1.1.0:** only the image changes. The TLS key, its pin and
+  the admin token stay in `data/`, so commands already handed out keep working.
 
 ## 1.1.0
 
