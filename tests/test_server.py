@@ -189,6 +189,24 @@ class Live(unittest.TestCase):
         self.app.store.update_settings({"public_url": "https://boot.example:9000"})
         self.assertIn('BASE_URL="https://boot.example:9000"', self.get("/bootstrap.sh", {"Host": "whatever"})[1].decode())
 
+    def test_pinned_first_download(self):
+        """The admin page's first hop: curl --pinnedpubkey gets the script with the
+        right pin and downloads nothing at all with any other."""
+        if not shutil.which("curl"):
+            self.skipTest("curl not installed")
+        url = f"https://127.0.0.1:{self.cport}/bootstrap.sh"
+
+        def fetch(pin):
+            return subprocess.run(["curl", "-fsSk", "--proto", "=https", "--pinnedpubkey", pin, url],
+                                  capture_output=True, text=True)
+
+        r = fetch(self.app.pin)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(r.stdout.startswith("#!"))
+        r = fetch("sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+        self.assertEqual(r.returncode, 90, r.stderr)        # CURLE_SSL_PINNEDPUBKEYNOTMATCH
+        self.assertEqual(r.stdout, "")
+
     def test_payload_served_with_checksums_and_no_traversal(self):
         pdir = self.app.store.payload_dir
         (pdir / "lib").mkdir(parents=True, exist_ok=True)
@@ -331,6 +349,19 @@ class Scripts(unittest.TestCase):
         for path in (ROOT / "client" / "sync.sh", ROOT / "client" / "bootstrap.sh", ROOT / "wrapper.sh"):
             head = "\n".join(path.read_text().splitlines()[:45])
             self.assertIn("export LC_ALL=C", head, path.name)
+
+    def test_every_first_download_is_pinned(self):
+        """No command we show or build fetches the script unverified."""
+        admin = (ROOT / "web" / "admin.html").read_text()
+        self.assertIn('--pinnedpubkey " + shq(state.pin)', admin)
+        self.assertNotIn("--no-check-certificate", admin)
+        self.assertNotIn("wget -", admin)
+        for path in (ROOT / "README.md", ROOT / "wrapper.sh", ROOT / "client" / "bootstrap.sh", ROOT / "web" / "admin.html"):
+            logical = path.read_text().replace("\\\n", " ")
+            for line in logical.splitlines():
+                if "bootstrap.sh" in line and ("curl " in line or "wget " in line) and "| sudo" in line:
+                    self.assertIn("--pinnedpubkey", line, f"{path.name}: {line.strip()}")
+                    self.assertNotIn("wget ", line, f"{path.name}: {line.strip()}")
 
     def test_installer_lists_its_steps(self):
         r = subprocess.run(["bash", str(ROOT / "client" / "bootstrap.sh"), "--list-steps"], capture_output=True, text=True)

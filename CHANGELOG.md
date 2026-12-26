@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased (in the image: `web/admin.html`, `wrapper.sh`)
+
+- The admin page's command pins the first download: `curl -fsSk --proto =https
+  --pinnedpubkey 'sha256//…'` refuses to fetch anything unless the server shows
+  that TLS key. Before, `curl -k` fetched the script unverified and `PB_PIN` was
+  only checked inside the script it had just downloaded, so anything answering
+  on that address got root. The wget choice is gone (wget can't pin a key); in
+  its place a variant installs curl with apt first.
+
 ## Client scripts (no release needed; they are read live from `client/`)
 
 - 2026-12-25: `--check` checks every step's result and changes nothing:

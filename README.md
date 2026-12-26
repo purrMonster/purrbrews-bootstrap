@@ -16,7 +16,7 @@ or site settings are built in. Everything it remembers lives in one `data/` fold
 
 ```
    admin page (this machine only)                    new machine
-   http://localhost:8444                             curl … /bootstrap.sh | sudo bash
+   http://localhost:8444                             curl --pinnedpubkey … | sudo bash
    ┌───────────────────────────┐    HTTPS :8443     ┌────────────────────────────────┐
    │ keys · clients · settings │ ◄───────────────── │ 1. pin the server's TLS key    │
    │                           │   pinned TLS key   │ 2. install keys for one user   │
@@ -74,8 +74,8 @@ Then open <http://localhost:8444> and sign in with the admin token from the log
    are accepted; private keys and lines with options (`command=`, `from=`) are
    refused.
 3. **Add a client.** Choose the user whose keys should be managed, copy the
-   command, and run it on the new machine. It carries the TLS pin, so the
-   machine verifies it is talking to this server before trusting anything.
+   command, and run it on the new machine. It carries the TLS pin twice: curl
+   checks it before downloading anything, and the script checks it again.
 4. **Clients.** Each machine appears once it has pulled the keys. *Active* means
    it pulled within two sync intervals; *Pending* means the key list changed
    since its last pull.
@@ -85,10 +85,14 @@ before the first start; it is imported once.
 
 ## What happens on a client
 
-The one-liner needs root, `bash`, and `curl` + `openssl` (installed if missing).
-It first pins the server's TLS public key: with `PB_PIN=…` in the command (the
-admin page includes it) the check is strict; without it, it shows the pin and
-asks. Then the installer turns the fresh install into a ready server, one step
+The one-liner needs root, `bash`, and `curl` + `openssl` (`openssl` is installed
+if missing; the admin page offers a variant that installs `curl` first with apt).
+Its `curl --pinnedpubkey 'sha256//…'` refuses to download anything unless the
+server shows that TLS key, so nothing unverified reaches `sudo bash`. Use the
+command exactly as the admin page gives it: fetched without the pin (or with
+`wget`), the script is unchecked and whoever answers on that address gets root.
+The script then checks the key again against `PB_PIN=…` before it fetches the
+installer. Then the installer turns the fresh install into a ready server, one step
 at a time. Every step is safe to run again.
 
 | Step | What it does |
@@ -124,7 +128,8 @@ It exits 1 if anything failed. Run the same command without `--check` to repair
 what failed, then check again:
 
 ```bash
-curl -fsSk https://<server>:8443/bootstrap.sh | sudo PB_PIN='sha256//…' bash -s -- --user admin --check
+curl -fsSk --proto =https --pinnedpubkey 'sha256//…' https://<server>:8443/bootstrap.sh \
+  | sudo PB_PIN='sha256//…' bash -s -- --user admin --check
 ```
 
 Site settings (timezone, extra packages, who may log in over SSH, the local

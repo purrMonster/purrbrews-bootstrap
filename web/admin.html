@@ -90,13 +90,13 @@
 
     <section aria-labelledby="h-add">
       <h2 id="h-add">Add a client</h2>
-      <p class="sub">Run this on the new machine. It pins this server's TLS key, sets the machine up (packages, sudo user, key-only SSH, Docker, firewall), installs the listed SSH keys for the chosen user, and keeps them in step from then on. Add <code>--only keys</code> for the keys alone.</p>
+      <p class="sub">Run this on the new machine. curl checks this server's TLS key before it downloads anything, then the script sets the machine up (packages, sudo user, key-only SSH, Docker, firewall), installs the listed SSH keys for the chosen user, and keeps them in step from then on. Add <code>--only keys</code> for the keys alone.</p>
       <p class="note" id="scripts-note" hidden></p>
       <p class="note" id="addr-note" hidden></p>
       <div class="row">
         <label>User whose keys are managed <input type="text" id="c-user" placeholder="the user running sudo" autocomplete="off" spellcheck="false"></label>
         <label>Client name <input type="text" id="c-name" placeholder="its hostname" autocomplete="off" spellcheck="false"></label>
-        <label>Downloader <select id="c-tool"><option value="curl">curl</option><option value="wget">wget</option></select></label>
+        <label>curl on the machine <select id="c-tool"><option value="curl">already installed</option><option value="apt">install it first (apt)</option></select></label>
       </div>
       <div class="row" id="payload-row" hidden style="margin-top:10px">
         <label>Arguments for the payload's entry script <input type="text" id="c-args" autocomplete="off" spellcheck="false"></label>
@@ -204,9 +204,13 @@ function renderCommand() {
   if ($("c-skip").checked && state.payload.files.length) args.push("--skip-keys");
   const extra = $("c-args").value.trim();
   if (extra && state.payload.entry) args.push("-- " + extra);
-  const get = $("c-tool").value === "wget"
-    ? "wget -qO- --no-check-certificate " + url + "/bootstrap.sh"
-    : "curl -kfsSL " + url + "/bootstrap.sh";
+  // --pinnedpubkey makes curl refuse to download anything unless the server
+  // shows this exact TLS key, so nothing unverified ever reaches sudo bash.
+  // wget cannot pin a key, so it is not offered.
+  const dl = "curl -fsSk --proto =https --pinnedpubkey " + shq(state.pin) + " " + url + "/bootstrap.sh";
+  const get = $("c-tool").value === "apt"
+    ? "sudo apt-get update -qq && sudo apt-get install -y -qq curl && \\\n  " + dl
+    : dl;
   $("cmd").textContent = get + " \\\n  | sudo PB_PIN=" + shq(state.pin) + " bash -s --" + (args.length ? " " + args.join(" ") : "");
   const note = $("addr-note");
   if (!state.settings.public_url) {

@@ -130,7 +130,7 @@ if $LIST; then printf '%s\n' $STEPS; exit 0; fi
 
 [[ "$(id -u)" -eq 0 ]] || die "Run as root."
 [[ "$BASE_URL" == https://* && "$PIN" == sha256//* ]] \
-  || die "This is not run directly. Use the server's one-liner: curl -kfsSL https://<server>:8443/bootstrap.sh | sudo bash -s -- [options]"
+  || die "This is not run directly. Use the command on the server's admin page (curl --pinnedpubkey … | sudo PB_PIN=… bash -s -- [options])."
 [[ "$SYNC_MINUTES" =~ ^[0-9]+$ ]] || SYNC_MINUTES=60
 
 for s in $ONLY $SKIP; do
