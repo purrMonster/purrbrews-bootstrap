@@ -6,12 +6,15 @@
 # the real installer (client/bootstrap.sh, a plain file the server reads live
 # from its client/ folder) over the pinned connection and runs it.
 #
-#   curl -kfsSL https://<server>:8443/bootstrap.sh | sudo bash -s -- [options]
-#   wget -qO- --no-check-certificate https://<server>:8443/bootstrap.sh | sudo bash -s -- [options]
+#   curl -fsSk --proto =https --pinnedpubkey 'sha256//...' https://<server>:8443/bootstrap.sh \
+#     | sudo PB_PIN='sha256//...' bash -s -- [options]
 #
-# Trust: pass PB_PIN=sha256//... (shown on the server's admin page) to verify
-# the server's TLS key strictly. Without it, the pin is shown and you are asked
-# to confirm it (trust on first use); --yes / -y skips the question.
+# Trust: --pinnedpubkey is what protects this script itself: curl downloads
+# nothing unless the server shows that TLS key. Fetched any other way, this
+# script is unverified, and whoever answered on that address gets root.
+# PB_PIN=sha256//... (both values are on the server's admin page) then checks
+# the key again here before the installer is fetched. Without PB_PIN, the pin
+# is shown and you are asked to confirm it; --yes / -y skips the question.
 #
 # Every option is passed on to the installer; see client/bootstrap.sh.
 #
