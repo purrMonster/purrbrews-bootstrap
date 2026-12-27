@@ -281,3 +281,7 @@ scripts/release.sh   cut a release
 tests/               end-to-end checks:  python3 -m unittest discover -s tests
 data/                created at first start; never committed
 ```
+
+## How this was built
+
+Claude Code wrote most of this from my specs; I reviewed each pull request and merged it myself.
